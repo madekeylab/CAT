@@ -280,3 +280,18 @@ dialog::backdrop { background: rgb(20 18 16 / 0.45); }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px); opacity: 0; pointer-events: none; padding: 11px 18px; border-radius: 12px; background: var(--text); color: var(--bg); font-weight: 600; font-size: 14px; transition: all 0.2s; max-width: calc(100vw - 32px); z-index: 50; }
 .toast.show { opacity: 1; transform: translateX(-50%); }
 .toast.bad { background: var(--bad); color: #fff; }
+
+/* ---------- 발행 채널 연결 ---------- */
+.connect-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.connect { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; padding: 14px; border-radius: 12px; border: 1px solid var(--line); }
+.connect small { color: var(--muted); font-size: 12.5px; }
+.connect a[data-disabled] { opacity: 0.5; cursor: not-allowed; }
+.connect-more { border-top: 1px solid var(--line); padding-top: 12px; }
+.connect-more summary { cursor: pointer; }
+.connect-more[open] summary { margin-bottom: 10px; }
+.connect-more p { margin-bottom: 10px; }
+code { font-size: 0.92em; padding: 1px 5px; border-radius: 5px; background: var(--surface-2); }
+.list-item small { overflow-wrap: anywhere; }
+.list-item { flex-wrap: wrap; }
+.list-item > span:first-child { flex: 1 1 200px; min-width: 0; }
+.list-item > span:last-child { margin-left: auto; flex-wrap: wrap; }

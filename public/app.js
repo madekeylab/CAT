@@ -19,7 +19,9 @@ const DELIVERY = {
   auto_publish: { label: "자동 발행", hint: "검수 없이 바로 선택한 채널에 올려요." },
   email: { label: "메일로 받기", hint: "만든 콘텐츠를 메일로만 받아요." },
 };
-const PLATFORM_LABEL = { instagram: "Instagram", threads: "Threads", x: "X", facebook: "Facebook", youtube: "YouTube", tiktok: "TikTok", linkedin: "LinkedIn", blog: "블로그" };
+const PLATFORM_LABEL = { instagram: "Instagram", threads: "Threads", wordpress: "WordPress", naver_blog: "네이버 블로그", x: "X", facebook: "Facebook", youtube: "YouTube", tiktok: "TikTok", linkedin: "LinkedIn", blog: "블로그" };
+const MODE_LABEL = { live: ["실제 연결", "active"], manual: ["수동 발행", "accent"], demo: ["테스트", ""] };
+const CH_STATUS = { published: ["발행됨", "active"], simulated: ["모의 발행", ""], manual: ["붙여넣기 대기", "accent"], failed: ["실패", "bad"] };
 const DAYS = ["일", "월", "화", "수", "목", "금", "토"];
 const PRESET_TIMES = ["10:00", "12:00", "18:00", "21:00"];
 const STEP_LABEL = { research: "리서치", generate: "제작", deliver: "전달" };
@@ -28,6 +30,9 @@ const DELIVERY_STATUS = {
   queued: ["예약됨", "accent"],
   published: ["발행됨", "active"],
   emailed: ["메일 전송", "active"],
+  publishing: ["발행 중", "accent"],
+  partial: ["일부 실패", "paused"],
+  failed: ["발행 실패", "bad"],
   canceled: ["취소됨", "bad"],
 };
 
@@ -426,7 +431,7 @@ function renderEditorParts() {
   const cf = $("#channels-field");
   if (v.delivery.mode === "email") cf.innerHTML = "";
   else if (!STATE.accounts.length) cf.innerHTML = `<div class="notice warn">연결된 SNS 계정이 없어요. <a href="#/settings" data-close>설정 › SNS 계정</a>에서 추가하거나 '메일로 받기'를 고르세요.</div>`;
-  else cf.innerHTML = `<span class="label">발행할 채널</span><div class="chips">${STATE.accounts.map((acc) => `<label class="chip"><input type="checkbox" name="account" value="${acc.id}" ${v.accountIds.includes(acc.id) ? "checked" : ""}/><span>${esc(PLATFORM_LABEL[acc.platform])} @${esc(acc.handle)}</span></label>`).join("")}</div>`;
+  else cf.innerHTML = `<span class="label">발행할 채널</span><div class="chips">${STATE.accounts.map((acc) => `<label class="chip"><input type="checkbox" name="account" value="${acc.id}" ${v.accountIds.includes(acc.id) ? "checked" : ""}/><span>${esc(PLATFORM_LABEL[acc.platform])} @${esc(acc.handle)}${acc.mode === "demo" ? " · 테스트" : acc.mode === "manual" ? " · 수동" : ""}</span></label>`).join("")}</div>`;
   cf.querySelectorAll("[data-close]").forEach((a) => a.addEventListener("click", () => closeEditor()));
   $("#email-field").hidden = v.delivery.mode !== "email";
 
@@ -562,13 +567,61 @@ function contentPreview(r) {
   </div>`;
 }
 
+// ---------- 채널별 발행 상태 ----------
+function channelStatus(r) {
+  const list = r.delivery.channels || [];
+  if (!list.length) return "";
+  return `<div class="list">${list.map((c) => {
+    const [label, cls] = CH_STATUS[c.status] || [c.status, ""];
+    return `<div class="list-item"><span><b>${esc(PLATFORM_LABEL[c.platform])}</b> @${esc(c.handle)}
+      ${c.error ? `<small style="color:var(--bad)">${esc(c.error)}</small>` : ""}
+      ${c.status === "manual" ? `<small>공개 글쓰기 API가 없어 직접 붙여넣어야 해요. 복사한 뒤 블로그 글쓰기에 붙여넣으세요.</small>` : ""}</span>
+      <span style="display:flex;gap:6px;align-items:center">
+        ${c.url ? `<a class="btn sm ghost" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">보기 ↗</a>` : ""}
+        ${c.status === "manual" ? `<button class="btn sm" data-copy="${esc(c.accountId)}">본문 복사</button><a class="btn sm ghost" href="https://blog.naver.com/${encodeURIComponent(c.handle)}/postwrite" target="_blank" rel="noopener noreferrer">글쓰기 ↗</a>` : ""}
+        <span class="badge ${cls}">${label}</span></span></div>`;
+  }).join("")}</div>`;
+}
+
+async function copyHtml(htmlText) {
+  const plain = new DOMParser().parseFromString(htmlText, "text/html").body.innerText;
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([htmlText], { type: "text/html" }), "text/plain": new Blob([plain], { type: "text/plain" }) })]);
+  } catch {
+    await navigator.clipboard.writeText(plain);
+  }
+}
+
+// 결과 카드 공통 버튼(다시 발행, 본문 복사)
+function bindResultCommon(list) {
+  document.querySelectorAll(".result").forEach((card) => {
+    const r = list.find((x) => x.id === card.dataset.id);
+    if (!r) return;
+    card.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = async () => {
+      const ch = r.delivery.channels.find((c) => c.accountId === b.dataset.copy);
+      try { await copyHtml(ch.html); toast("본문을 복사했어요. 블로그 글쓰기 화면에 붙여넣으세요."); }
+      catch { toast("복사하지 못했어요. 브라우저 권한을 확인해 주세요.", true); }
+    }));
+    const retry = card.querySelector('[data-act="retry"]');
+    if (retry) retry.onclick = async () => {
+      retry.disabled = true;
+      retry.textContent = "발행 중…";
+      try { await api(`/api/results/${r.id}/retry`, { method: "POST" }); toast("다시 발행했어요"); }
+      catch (e) { toast(e.message, true); }
+      route();
+    };
+  });
+}
+
 // ---------- 페이지: 예약함 / 결과 보관함 ----------
 function resultCard(r, { queue = false } = {}) {
   const [label, cls] = DELIVERY_STATUS[r.delivery.status] || [r.delivery.status, ""];
   const when = r.delivery.status === "queued" ? `${fmtDate(r.delivery.scheduledAt)} 발행 예정 (${fromNow(r.delivery.scheduledAt)})` : r.delivery.publishedAt ? `${fmtDate(r.delivery.publishedAt)} 발행` : r.delivery.emailedAt ? `${fmtDate(r.delivery.emailedAt)} 메일 전송` : fmtDate(r.createdAt);
   return `<article class="card result" data-id="${r.id}">
     <div class="result-top"><div><h4>${esc(r.automationName)}</h4><small>${esc(when)}${r.channels?.length ? ` · ${r.channels.map((c) => `${PLATFORM_LABEL[c.platform]} @${esc(c.handle)}`).join(", ")}` : ""}</small></div><span class="badge ${cls}">${label}</span></div>
+    ${channelStatus(r)}
     ${contentPreview(r)}
+    ${["failed", "partial"].includes(r.delivery.status) ? `<div class="result-actions"><button class="btn sm primary" data-act="retry">실패한 채널 다시 발행</button></div>` : ""}
     ${queue ? `<div class="result-actions">
       <button class="btn sm primary" data-act="publish">지금 발행</button>
       <button class="btn sm" data-act="edit">캡션 수정</button>
@@ -586,16 +639,22 @@ async function renderQueue() {
     const r = list.find((x) => x.id === id);
     card.querySelectorAll("[data-act]").forEach((b) => (b.onclick = async () => {
       try {
-        if (b.dataset.act === "publish") { await api(`/api/results/${id}/publish`, { method: "POST" }); toast("발행했어요"); }
+        if (b.dataset.act === "publish") {
+          b.disabled = true;
+          b.textContent = "발행 중…";
+          const out = await api(`/api/results/${id}/publish`, { method: "POST" });
+          toast(out.delivery.status === "published" ? "발행했어요" : "일부 채널 발행에 실패했어요. 결과 보관함에서 확인하세요.", out.delivery.status !== "published");
+        }
         if (b.dataset.act === "cancel") {
           if (!(await confirmDialog({ title: "발행을 취소할까요?", body: "취소한 콘텐츠는 결과 보관함에 남아요.", ok: "발행 취소", danger: true }))) return;
           await api(`/api/results/${id}/cancel`, { method: "POST" }); toast("발행을 취소했어요");
         }
         if (b.dataset.act === "edit") return editCaption(r);
         route();
-      } catch (e) { toast(e.message, true); }
+      } catch (e) { toast(e.message, true); route(); }
     }));
   });
+  bindResultCommon(list);
 }
 
 function editCaption(r) {
@@ -641,6 +700,7 @@ async function renderResults(params) {
   };
   $("#flt-auto").onchange = go;
   $("#flt-status").onchange = go;
+  bindResultCommon(list);
 }
 
 async function renderOutbox() {
@@ -651,21 +711,80 @@ async function renderOutbox() {
 }
 
 // ---------- 페이지: 설정 ----------
+function accountRow(a) {
+  const [label, cls] = MODE_LABEL[a.mode] || ["", ""];
+  const expiry = a.tokenExpiresAt ? `토큰 만료 ${fmtDate(a.tokenExpiresAt)} (자동 갱신)` : "";
+  return `<div class="list-item"><span><b>${esc(PLATFORM_LABEL[a.platform])}</b> @${esc(a.handle)} <span class="badge ${cls}">${label}</span>
+    ${a.status === "reauth" ? `<small style="color:var(--bad)">인증이 만료됐어요. 다시 연결해 주세요.</small>` : expiry ? `<small>${esc(expiry)}</small>` : ""}</span>
+    <span style="display:flex;gap:6px">${a.status === "reauth" && ["instagram", "threads"].includes(a.platform) ? `<a class="btn sm" href="/oauth/${a.platform}/start">다시 연결</a>` : ""}
+    <button class="btn sm ghost danger" data-del-acc="${a.id}">연결 해제</button></span></div>`;
+}
+
+function integrationNotice(i) {
+  const missing = [];
+  if (!i.secretKey) missing.push("<code>CAT_SECRET_KEY</code> (토큰 암호화 키)");
+  if (!i.publicBaseUrl) missing.push("<code>PUBLIC_BASE_URL</code> (이 사이트의 https 공개 주소)");
+  if (!i.instagram) missing.push("<code>INSTAGRAM_APP_ID</code>·<code>INSTAGRAM_APP_SECRET</code>");
+  if (!i.threads) missing.push("<code>THREADS_APP_ID</code>·<code>THREADS_APP_SECRET</code>");
+  if (!missing.length) return "";
+  return `<div class="notice warn">실제 발행을 켜려면 서버에 다음 설정이 필요해요: ${missing.join(", ")}. 자세한 방법은 README의 '실제 발행 연동'을 보세요.</div>`;
+}
+
+function flashFromHash() {
+  const q = new URLSearchParams((location.hash.split("?")[1]) || "");
+  if (q.get("connected")) toast(`${q.get("connected")} 연결됨`);
+  if (q.get("error")) toast(q.get("error"), true);
+  if (q.get("connected") || q.get("error")) history.replaceState(null, "", "#/settings");
+}
+
 async function renderSettings() {
+  flashFromHash();
   await refreshState();
   const s = STATE;
   $("#view").innerHTML = `
     <div class="page-head"><div><h1>설정</h1><p>발행할 SNS 계정, 소재로 쓸 내 에셋, 크레딧을 관리해요.</p></div></div>
     <div class="settings">
       <section class="card">
-        <h2>SNS 계정</h2>
-        <p class="hint">자동화가 발행할 채널이에요. 지금은 계정 정보만 등록되며 실제 SNS 연동(OAuth)은 연결 지점만 준비돼 있어요.</p>
-        <div class="list">${s.accounts.map((a) => `<div class="list-item"><span><b>${esc(PLATFORM_LABEL[a.platform])}</b> @${esc(a.handle)}</span><button class="btn sm ghost danger" data-del-acc="${a.id}">연결 해제</button></div>`).join("") || `<p class="hint">연결된 계정이 없어요.</p>`}</div>
-        <form class="inline-form" id="acc-form">
-          <select name="platform" aria-label="플랫폼">${s.platforms.map((p) => `<option value="${p}">${PLATFORM_LABEL[p]}</option>`).join("")}</select>
-          <input type="text" name="handle" placeholder="계정 이름 (예: cat_official)" aria-label="계정 이름" required />
-          <button class="btn primary">계정 추가</button>
-        </form>
+        <h2>발행 채널</h2>
+        <p class="hint">자동화가 콘텐츠를 올릴 계정이에요. Instagram·Threads는 비즈니스(프로페셔널) 계정으로 로그인해 연결하고, WordPress는 애플리케이션 비밀번호로 연결해요.</p>
+        ${integrationNotice(s.integrations)}
+        <div class="list">${s.accounts.map(accountRow).join("") || `<p class="hint">연결된 계정이 없어요.</p>`}</div>
+        <div class="connect-grid">
+          <div class="connect">
+            <b>Instagram</b><small>카드뉴스·이미지 게시물 (JPEG, 최대 20장)</small>
+            <a class="btn primary sm" href="/oauth/instagram/start" ${s.integrations.instagram ? "" : 'aria-disabled="true" data-disabled'}>Instagram 연결</a>
+          </div>
+          <div class="connect">
+            <b>Threads</b><small>텍스트(500자)·이미지·캐러셀</small>
+            <a class="btn primary sm" href="/oauth/threads/start" ${s.integrations.threads ? "" : 'aria-disabled="true" data-disabled'}>Threads 연결</a>
+          </div>
+        </div>
+        <details class="connect-more">
+          <summary><b>WordPress 블로그 연결</b></summary>
+          <p class="hint">WordPress 관리자 › 사용자 › 프로필 › <b>애플리케이션 비밀번호</b>에서 새 비밀번호를 만들어 입력하세요. (WordPress 5.6 이상, https 필요)</p>
+          <form class="inline-form" id="wp-form">
+            <input type="url" name="siteUrl" placeholder="https://myblog.com" aria-label="블로그 주소" required />
+            <input type="text" name="username" placeholder="사용자 이름" aria-label="사용자 이름" required autocomplete="off" />
+            <input type="password" name="appPassword" placeholder="애플리케이션 비밀번호" aria-label="애플리케이션 비밀번호" required autocomplete="new-password" />
+            <button class="btn primary">연결 확인</button>
+          </form>
+        </details>
+        <details class="connect-more">
+          <summary><b>네이버 블로그 추가</b> <span class="hint">(수동 발행 도우미)</span></summary>
+          <p class="hint">네이버는 블로그 글쓰기 공개 API를 제공하지 않아요. 자동화가 만든 글을 서식 그대로 복사해 두고, 글쓰기 화면 바로가기를 띄워 드려요.</p>
+          <form class="inline-form" id="naver-form">
+            <input type="text" name="handle" placeholder="블로그 아이디 (blog.naver.com/아이디)" aria-label="네이버 블로그 아이디" required />
+            <button class="btn primary">추가</button>
+          </form>
+        </details>
+        <details class="connect-more">
+          <summary><b>테스트 계정 추가</b> <span class="hint">(실제로 올리지 않는 모의 발행)</span></summary>
+          <form class="inline-form" id="acc-form">
+            <select name="platform" aria-label="플랫폼">${s.platforms.filter((p) => p !== "naver_blog" && p !== "wordpress").map((p) => `<option value="${p}">${PLATFORM_LABEL[p]}</option>`).join("")}</select>
+            <input type="text" name="handle" placeholder="계정 이름 (예: cat_official)" aria-label="계정 이름" required />
+            <button class="btn">추가</button>
+          </form>
+        </details>
       </section>
       <section class="card">
         <h2>내 에셋</h2>
@@ -688,6 +807,26 @@ async function renderSettings() {
         <p>${s.engine.mode === "claude" ? `Claude (<code>${esc(s.engine.model)}</code>)로 실제 리서치와 콘텐츠를 만들고 있어요.` : "데모 모드예요. 서버에 <code>ANTHROPIC_API_KEY</code>를 설정하면 Claude가 웹 검색과 실제 콘텐츠 작성을 맡아요."}</p>
       </section>
     </div>`;
+  document.querySelectorAll("a[data-disabled]").forEach((a) => a.addEventListener("click", (e) => {
+    e.preventDefault();
+    toast("서버에 앱 ID·시크릿·PUBLIC_BASE_URL을 설정해야 연결할 수 있어요.", true);
+  }));
+  $("#wp-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const btn = f.querySelector("button");
+    btn.disabled = true;
+    try {
+      const acc = await api("/api/accounts/wordpress", { method: "POST", body: { siteUrl: f.siteUrl.value, username: f.username.value, appPassword: f.appPassword.value } });
+      toast(`WordPress ${acc.handle} 연결됨`);
+      renderSettings();
+    } catch (err) { toast(err.message, true); btn.disabled = false; }
+  };
+  $("#naver-form").onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api("/api/accounts", { method: "POST", body: { platform: "naver_blog", handle: e.target.handle.value } }); toast("네이버 블로그를 추가했어요"); renderSettings(); }
+    catch (err) { toast(err.message, true); }
+  };
   $("#acc-form").onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;

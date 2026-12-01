@@ -7,9 +7,12 @@ import * as gen from "./generator.js";
 export const SOURCE_TYPES = ["ai", "keyword", "url", "assets"];
 export const FORMAT_TYPES = ["text", "image", "carousel", "video"];
 export const DELIVERY_MODES = ["auto_publish", "scheduled", "email"];
-export const PLATFORMS = ["instagram", "threads", "x", "facebook", "youtube", "tiktok", "linkedin", "blog"];
+export const PLATFORMS = ["instagram", "threads", "wordpress", "naver_blog", "x", "facebook", "youtube", "tiktok", "linkedin"];
 const MAX_FAILURES = 3; // 연속 실패가 이만큼 쌓이면 자동으로 일시중지
 const QUEUE_DELAY_MS = 2 * 60 * 60 * 1000; // 예약함에 넣은 결과는 2시간 뒤 발행
+
+// 실제 연동 없이 모든 채널을 모의 발행 (테스트·로컬 개발용 기본값)
+export const simulatedChannel = { publish: async () => ({ simulated: true }) };
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -85,9 +88,12 @@ export function validateInput(input, db) {
 }
 
 export class Engine {
-  constructor(store, { now = () => new Date() } = {}) {
+  // channel: { publish(account, result) → { externalId, url } | { simulated } | { manual, html }, refreshTokens?(accounts, now) }
+  constructor(store, { now = () => new Date(), channel = simulatedChannel } = {}) {
     this.store = store;
     this.now = now;
+    this.channel = channel;
+    this.lastTokenCheck = 0;
     this.running = new Set(); // 실행 중인 automation id
     // 서버가 실행 도중 꺼졌다면 '실행 중' 상태가 남지 않게 정리
     for (const a of store.db.automations) {
@@ -285,10 +291,15 @@ export class Engine {
         delivery: { mode: a.delivery.mode, status: "draft" },
         createdAt: this.now().toISOString(),
       };
-      const detail = kind === "sample" ? "샘플이라 어디에도 발행하지 않았어요." : this.deliver(a, result);
       this.store.insert("results", result);
       run.resultIds.push(result.id);
-      step("deliver", "done", detail);
+      if (kind === "sample") {
+        step("deliver", "done", "샘플이라 어디에도 발행하지 않았어요.");
+      } else {
+        const { ok, detail } = await this.deliver(a, result);
+        step("deliver", ok ? "done" : "failed", detail);
+        if (!ok) throw new Error(detail);
+      }
 
       run.status = "succeeded";
       if (kind !== "sample") a.runCount += 1;
@@ -314,17 +325,17 @@ export class Engine {
     return run;
   }
 
-  // 전달. 실제 SNS/메일 연동이 없으므로 상태 기록으로 처리한다(연동 지점).
-  deliver(a, result) {
+  // 전달. 반환: { ok, detail }
+  async deliver(a, result) {
     const t = this.now();
     if (a.delivery.mode === "auto_publish") {
-      result.delivery = { mode: "auto_publish", status: "published", publishedAt: t.toISOString() };
-      return `${result.channels.length}개 채널에 발행했어요.`;
+      result.delivery = { mode: "auto_publish", status: "publishing" };
+      return this.publishToChannels(result);
     }
     if (a.delivery.mode === "scheduled") {
       const at = new Date(t.getTime() + QUEUE_DELAY_MS).toISOString();
       result.delivery = { mode: "scheduled", status: "queued", scheduledAt: at };
-      return "예약함에 넣었어요. 발행 전 수정하거나 취소할 수 있어요.";
+      return { ok: true, detail: "예약함에 넣었어요. 발행 전 수정하거나 취소할 수 있어요." };
     }
     this.store.insert("outbox", {
       id: newId("mail"),
@@ -334,15 +345,60 @@ export class Engine {
       sentAt: t.toISOString(),
     });
     result.delivery = { mode: "email", status: "emailed", emailedAt: t.toISOString(), to: a.delivery.email };
-    return `${a.delivery.email}(으)로 보냈어요.`;
+    return { ok: true, detail: `${a.delivery.email}(으)로 보냈어요.` };
   }
 
-  publishResult(id) {
+  // 결과물을 연결된 채널마다 발행하고 채널별 결과를 result.delivery.channels 에 남긴다.
+  // only: 다시 시도할 계정 id 목록(없으면 전체)
+  async publishToChannels(result, only = null) {
+    const prev = new Map((result.delivery.channels || []).map((c) => [c.accountId, c]));
+    const targets = result.channels.filter((c) => !only || only.includes(c.id));
+    result.delivery = { ...result.delivery, status: "publishing" };
+    this.store.save();
+    for (const ch of targets) {
+      const account = this.store.find("accounts", ch.id);
+      let entry = { accountId: ch.id, platform: ch.platform, handle: ch.handle, at: this.now().toISOString() };
+      try {
+        if (!account) throw new Error("연결이 해제된 계정이에요.");
+        const out = await this.channel.publish(account, result);
+        if (out.simulated) entry = { ...entry, status: "simulated" };
+        else if (out.manual) entry = { ...entry, status: "manual", html: out.html };
+        else entry = { ...entry, status: "published", externalId: out.externalId, url: out.url };
+      } catch (err) {
+        entry = { ...entry, status: "failed", error: err?.message || String(err) };
+        if (err?.reauth && account) {
+          account.status = "reauth";
+          entry.error += " (계정을 다시 연결해 주세요)";
+        }
+      }
+      prev.set(ch.id, entry);
+      this.store.save();
+    }
+    const channels = result.channels.map((c) => prev.get(c.id)).filter(Boolean);
+    const failed = channels.filter((c) => c.status === "failed");
+    const status = !channels.length ? "failed" : !failed.length ? "published" : failed.length === channels.length ? "failed" : "partial";
+    result.delivery = { ...result.delivery, status, channels, publishedAt: status === "failed" ? result.delivery.publishedAt : this.now().toISOString() };
+    this.store.save();
+    const label = { published: "발행", simulated: "테스트 계정이라 모의 발행", manual: "붙여넣기 준비", failed: "실패" };
+    const detail = channels.map((c) => `${c.platform} @${c.handle}: ${label[c.status]}${c.error ? ` (${c.error})` : ""}`).join(" · ") || "발행할 채널이 없어요.";
+    return { ok: status !== "failed", detail };
+  }
+
+  async publishResult(id) {
     const r = this.store.find("results", id);
     if (!r) throw new HttpError(404, "결과물을 찾을 수 없어요.");
     if (r.delivery.status !== "queued") throw new HttpError(409, "예약함에 있는 결과물만 발행할 수 있어요.");
-    r.delivery = { ...r.delivery, status: "published", publishedAt: this.now().toISOString() };
-    this.store.save();
+    await this.publishToChannels(r);
+    return r;
+  }
+
+  // 실패한 채널만 다시 발행
+  async retryResult(id) {
+    const r = this.store.find("results", id);
+    if (!r) throw new HttpError(404, "결과물을 찾을 수 없어요.");
+    if (!["failed", "partial"].includes(r.delivery.status)) throw new HttpError(409, "실패한 발행만 다시 시도할 수 있어요.");
+    const failedIds = (r.delivery.channels || []).filter((c) => c.status === "failed").map((c) => c.accountId);
+    await this.publishToChannels(r, failedIds.length ? failedIds : null);
     return r;
   }
 
@@ -362,6 +418,7 @@ export class Engine {
     if (typeof input.title === "string") r.title = input.title.slice(0, 200);
     if (typeof input.caption === "string") r.caption = input.caption.slice(0, 5000);
     if (Array.isArray(input.hashtags)) r.hashtags = input.hashtags.map((h) => String(h).replace(/^#/, "").trim()).filter(Boolean).slice(0, 30);
+    this.channel.invalidate?.(r.id); // 카드 이미지를 새 내용으로 다시 그리도록
     this.store.save();
     return r;
   }
@@ -394,8 +451,12 @@ export class Engine {
     }
     for (const r of this.db.results) {
       if (r.delivery.status === "queued" && new Date(r.delivery.scheduledAt) <= now) {
-        r.delivery = { ...r.delivery, status: "published", publishedAt: now.toISOString() };
+        jobs.push(this.publishToChannels(r)); // 상태가 곧바로 publishing 으로 바뀌어 중복 발행되지 않는다
       }
+    }
+    if (this.channel.refreshTokens && now - this.lastTokenCheck >= 60 * 60 * 1000) {
+      this.lastTokenCheck = now.getTime();
+      jobs.push(this.channel.refreshTokens(this.db.accounts, now).then(() => this.store.save()));
     }
     this.store.save();
     return Promise.all(jobs);

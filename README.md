@@ -13,7 +13,8 @@
 - **샘플 먼저 확인**: 현재 설정으로 실제 결과물을 만들어 본 뒤에만 자동화를 켤 수 있습니다. 샘플은 발행되지 않습니다. 콘텐츠 설정(요청·소재·형식)을 바꾸면 새 샘플을 다시 확인해야 합니다.
 - **운영**: 켜기/일시중지, 지금 만들기, 다음 생성까지 남은 시간, 최근 실행 결과, 활동 기록(리서치·제작·전달 단계별 결과)
 - **크레딧·한도**: 회차당 비용과 월 예상 비용을 보여줍니다. 활성 자동화는 최대 3개까지 켤 수 있습니다. 크레딧이 부족한 회차는 건너뛰고, 연속 3회 실패하면 자동으로 일시중지합니다. 워크스페이스의 첫 샘플은 무료입니다.
-- **예약함 / 결과 보관함 / 메일함 / 설정**: SNS 계정, 내 에셋, 크레딧 충전(데모)을 관리합니다.
+- **실제 발행**: Instagram·Threads·WordPress 자동 발행, 네이버 블로그 수동 발행 도우미 (아래 '실제 발행 연동')
+- **예약함 / 결과 보관함 / 메일함 / 설정**: 발행 채널 연결, 내 에셋, 크레딧 충전(데모)을 관리합니다.
 
 ## 실행
 
@@ -38,14 +39,63 @@ src/server.js     HTTP 서버 (JSON API + 정적 파일, 외부 프레임워크 
 src/engine.js     규칙: 검증, 비용, 샘플→활성화, 실행 파이프라인, 전달, 스케줄러 tick
 src/generator.js  리서치(웹 검색·사이트 읽기·에셋)와 제작(Claude 구조화 출력 / 데모)
 src/schedule.js   KST 기준 다음 실행 시각 계산
+src/publishers.js Instagram·Threads·WordPress 발행기, 네이버 블로그 본문 준비
+src/oauth.js      Instagram·Threads OAuth, 장기 토큰 교환·갱신
+src/channel.js    계정 모드별 발행(실제/수동/모의), 이미지 공개 URL, 토큰 자동 갱신
+src/media.js      카드 이미지 렌더링 (SVG → JPEG, sharp)
+src/secrets.js    토큰 암호화 (AES-256-GCM)
 src/store.js      JSON 파일 저장소
 public/           화면 (빌드 없는 바닐라 JS)
 test/             node:test 테스트
 ```
 
+## 실제 발행 연동
+
+| 채널 | 방식 | 지원 형식 |
+|---|---|---|
+| Instagram | Instagram API with Instagram Login (Graph `v27.0`), 비즈니스/크리에이터 계정 | 카드뉴스(캐러셀 최대 20장), 이미지, 텍스트(표지 카드 이미지 + 캡션) |
+| Threads | Threads API (`graph.threads.com/v1.0`) | 텍스트(500자), 이미지, 카드뉴스(캐러셀) |
+| WordPress | REST API `POST /wp-json/wp/v2/posts` + 애플리케이션 비밀번호 | 모든 형식 (카드 이미지 포함 HTML 본문) |
+| 네이버 블로그 | **공개 글쓰기 API 없음** → 수동 발행 도우미 | 서식 있는 본문을 복사하고 글쓰기 화면을 바로 엽니다 |
+
+- 티스토리 Open API는 2024년 2월에 종료돼서 지원하지 않습니다.
+- 카드뉴스·이미지는 서버가 1080×1350 JPEG로 렌더링해 `/media/...` 주소로 공개합니다. Instagram·Threads는 이 주소에서 이미지를 가져가므로 **https 공개 주소**가 필요합니다.
+- 채널마다 발행 결과(링크·오류)를 기록합니다. 일부 채널만 실패하면 "일부 실패"로 표시하고, 실패한 채널만 다시 발행할 수 있습니다.
+- Instagram·Threads 장기 토큰(60일)은 만료 20일 전부터 자동으로 갱신합니다. 토큰이 무효가 되면 계정에 "다시 연결" 표시가 뜹니다.
+- 영상 형식은 아직 Instagram·Threads에 올릴 수 없습니다. 실제 영상 파일 생성이 먼저 필요합니다.
+
+### 서버 설정
+
+| 환경 변수 | 설명 |
+|---|---|
+| `PUBLIC_BASE_URL` | 이 사이트의 https 공개 주소 (예: `https://cat.example.com`). OAuth 리디렉트와 이미지 주소에 씁니다. |
+| `CAT_SECRET_KEY` | 계정 토큰·비밀번호 암호화 키 (16자 이상 무작위 문자열). 바꾸면 저장된 연결을 다시 해야 합니다. |
+| `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` | Meta 앱 대시보드 › Instagram › API setup with Instagram login 의 Instagram 앱 ID·시크릿 |
+| `THREADS_APP_ID`, `THREADS_APP_SECRET` | Meta 앱 대시보드 › App settings › Basic 의 Threads 앱 ID·시크릿 |
+| `IG_API_VERSION`, `THREADS_API_VERSION` | 기본 `v27.0`, `v1.0` |
+
+서버에 한글 글꼴이 있어야 카드 이미지의 한글이 보입니다. Debian/Ubuntu에서는 다음 명령으로 설치합니다.
+
+```bash
+sudo apt-get install -y fonts-noto-cjk
+```
+
+### Meta 앱 준비
+
+1. [Meta for Developers](https://developers.facebook.com/)에서 앱을 만들고, **Instagram**(API setup with Instagram login)과 **Threads** 사용 사례를 추가합니다.
+2. OAuth 리디렉트 URI를 등록합니다: `{PUBLIC_BASE_URL}/oauth/instagram/callback`, `{PUBLIC_BASE_URL}/oauth/threads/callback`
+3. 권한
+   - Instagram: `instagram_business_basic`, `instagram_business_content_publish`
+   - Threads: `threads_basic`, `threads_content_publish`
+4. 앱이 개발 모드인 동안에는 앱에 테스터로 등록된 계정만 연결할 수 있습니다. 다른 사람의 계정에 발행하려면 앱 검수(App Review)를 받아야 합니다.
+5. Instagram은 비즈니스 또는 크리에이터(프로페셔널) 계정이어야 합니다. 24시간 동안 API로 올릴 수 있는 게시물 수에도 제한이 있습니다(캐러셀은 1개로 셈).
+
+### WordPress
+
+WordPress 5.6 이상에서 관리자 › 사용자 › 프로필 › **애플리케이션 비밀번호**를 만들고, CAT 설정 › 발행 채널 › WordPress 블로그 연결에 블로그 주소, 사용자 이름, 비밀번호를 입력합니다. 연결할 때 실제로 인증되는지 확인합니다. 블로그는 https여야 합니다.
+
 ## 아직 연동되지 않은 부분
 
-- **SNS 실제 발행**: 계정은 이름만 등록하고, 발행은 상태 기록으로 처리합니다. 실제 연동은 `Engine.deliver()`에 붙이면 됩니다(Instagram Graph API, Threads API 등 OAuth 필요).
-- **메일 발송**: 메일함에 기록만 남깁니다. SMTP나 메일 API는 같은 위치에 붙이면 됩니다.
-- **이미지·영상 렌더링**: 이미지 형식은 생성용 프롬프트를, 영상 형식은 장면별 스토리보드와 내레이션을 만듭니다. 실제 이미지·영상 파일 생성은 별도 생성 모델을 연동해야 합니다.
+- **메일 발송**: 메일함에 기록만 남깁니다. SMTP나 메일 API는 `Engine.deliver()`의 email 분기에 붙이면 됩니다.
+- **이미지·영상 생성 모델**: 이미지 형식은 텍스트 카드를 렌더링하고, 생성 프롬프트만 만듭니다. 영상은 스토리보드와 대본만 만듭니다.
 - **결제·로그인**: 크레딧 충전은 데모 버튼입니다. 사용자 계정과 로그인은 없고 워크스페이스는 하나입니다.
