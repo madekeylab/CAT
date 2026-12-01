@@ -10,6 +10,7 @@ import { useClaude, MODEL } from "./generator.js";
 import { MediaStore } from "./media.js";
 import { createChannel } from "./channel.js";
 import { seal, hasSecretKey } from "./secrets.js";
+import { authMode, isAuthenticated, passwordMatches, issueToken, sessionCookie, LoginLimiter } from "./auth.js";
 import { OAUTH, StateStore, authorizeUrl, exchangeCode, oauthConfigured, publicBaseUrl } from "./oauth.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -46,6 +47,9 @@ export function publicAccount(a) {
 export function createApp({ store, engine, media, fetchImpl = fetch }) {
   const db = () => store.db;
   const states = new StateStore();
+  const limiter = new LoginLimiter();
+  const clientIp = (req) => String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "";
+  const isHttps = (req) => req.headers["x-forwarded-proto"] === "https" || /^https:/.test(publicBaseUrl() || "");
   const routes = [];
   const route = (method, pattern, handler) => {
     const keys = [];
@@ -210,9 +214,45 @@ export function createApp({ store, engine, media, fetchImpl = fetch }) {
         res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "public, max-age=86400" });
         return fs.createReadStream(file).pipe(res);
       }
-      if (url.pathname.startsWith("/oauth/") && req.method === "GET") return await oauth(req, res, url);
       if (url.pathname === "/healthz") return send(res, 200, { ok: true });
+
+      // ---- 로그인 ----
+      if (url.pathname === "/api/session" && req.method === "GET") {
+        return send(res, 200, { authenticated: isAuthenticated(req), mode: authMode() });
+      }
+      if (url.pathname === "/api/login" && req.method === "POST") {
+        if (authMode() === "locked") throw new HttpError(503, "서버에 CAT_ADMIN_PASSWORD 가 설정되지 않아 로그인할 수 없어요.");
+        const ip = clientIp(req);
+        if (limiter.blocked(ip)) throw new HttpError(429, "로그인 시도가 너무 많아요. 15분 뒤에 다시 시도해 주세요.");
+        const body = await readJson(req);
+        if (authMode() === "password" && !passwordMatches(body.password)) {
+          limiter.fail(ip);
+          throw new HttpError(401, "비밀번호가 맞지 않아요.");
+        }
+        limiter.reset(ip);
+        res.setHeader("set-cookie", sessionCookie(issueToken(), isHttps(req)));
+        return send(res, 200, { authenticated: true });
+      }
+      if (url.pathname === "/api/logout" && req.method === "POST") {
+        res.setHeader("set-cookie", sessionCookie("", isHttps(req)));
+        return send(res, 200, { authenticated: false });
+      }
+
+      if (url.pathname.startsWith("/oauth/") && req.method === "GET") {
+        if (!isAuthenticated(req)) {
+          res.writeHead(302, { location: "/" });
+          return res.end();
+        }
+        return await oauth(req, res, url);
+      }
       if (url.pathname.startsWith("/api/")) {
+        if (!isAuthenticated(req)) {
+          return send(res, 401, { error: authMode() === "locked" ? "서버에 관리자 비밀번호(CAT_ADMIN_PASSWORD)가 설정되지 않았어요." : "로그인이 필요해요.", needLogin: true });
+        }
+        // CSRF 방지: 상태를 바꾸는 요청은 JSON 만 받는다(다른 사이트의 폼 전송은 JSON 을 보낼 수 없음)
+        if (req.method !== "GET" && !String(req.headers["content-type"] || "").startsWith("application/json")) {
+          throw new HttpError(415, "JSON 요청만 받아요.");
+        }
         for (const r of routes) {
           const m = r.method === req.method && r.re.exec(url.pathname);
           if (!m) continue;

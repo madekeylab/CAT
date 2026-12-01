@@ -29,6 +29,7 @@ npm test
 | `ANTHROPIC_API_KEY` | 설정하면 Claude가 웹 검색과 실제 콘텐츠 작성을 맡습니다. 없으면 **데모 모드**(템플릿 생성기)로 동작합니다. |
 | `CAT_MODEL` | 사용할 Claude 모델 (기본 `claude-opus-5-5`) |
 | `CAT_DEMO=1` | API 키가 있어도 데모 모드로 실행합니다. |
+| `CAT_ADMIN_PASSWORD` | 관리자 로그인 비밀번호. **운영(`NODE_ENV=production`)에서 비어 있으면 관리 화면이 잠깁니다.** 로컬 개발에서는 비워 두면 로그인 없이 열립니다. |
 | `PORT` | 서버 포트 (기본 3000) |
 | `DATA_DIR` | 데이터 저장 폴더 (기본 `./data`, JSON 파일 하나) |
 
@@ -41,6 +42,7 @@ npm test
 3. 입력란이 나오면 값을 넣습니다. 비워 두고 나중에 넣어도 됩니다.
    - `ANTHROPIC_API_KEY`: 비우면 데모 모드로 동작합니다.
    - `INSTAGRAM_APP_ID` / `_SECRET`, `THREADS_APP_ID` / `_SECRET`
+   - `CAT_ADMIN_PASSWORD`: 관리 화면 로그인 비밀번호입니다. 길고 추측하기 어렵게 정하세요.
    - `CAT_SECRET_KEY`: 자동으로 만들어집니다.
 4. 배포가 끝나면 `https://<서비스이름>.onrender.com` 주소가 생깁니다. 이 주소는 `PUBLIC_BASE_URL`로 자동 인식됩니다.
 5. Meta 앱 대시보드에 OAuth 리디렉트 URI를 등록합니다: `https://<주소>/oauth/instagram/callback`, `https://<주소>/oauth/threads/callback`
@@ -48,7 +50,7 @@ npm test
 참고
 
 - 예약 실행이 멈추지 않고, 디스크(`/data`: DB와 카드 이미지)가 유지되도록 **유료 Starter 인스턴스**로 설정돼 있습니다. 무료 인스턴스는 쉬는 동안 스케줄러가 멈추고 디스크를 붙일 수 없습니다.
-- 사용자 로그인이 아직 없습니다. 주소를 아는 사람은 누구나 관리 화면을 열 수 있으니 주소를 공유하지 마세요.
+- 관리 화면과 API는 관리자 비밀번호로 로그인해야 열립니다. 세션은 30일 유지되고, 같은 IP에서 15분에 10번 틀리면 잠시 막힙니다. 로그인 없이 열리는 경로는 Meta가 이미지를 가져가는 `/media/…`와 상태 확인 `/healthz`뿐입니다.
 - 상태 확인 경로는 `/healthz`입니다.
 
 ## 구조
@@ -63,6 +65,7 @@ src/oauth.js      Instagram·Threads OAuth, 장기 토큰 교환·갱신
 src/channel.js    계정 모드별 발행(실제/수동/모의), 이미지 공개 URL, 토큰 자동 갱신
 src/media.js      카드 이미지 렌더링 (SVG → JPEG, sharp)
 src/secrets.js    토큰 암호화 (AES-256-GCM)
+src/auth.js       관리자 비밀번호 로그인, 서명 쿠키 세션, 로그인 시도 제한
 src/store.js      JSON 파일 저장소
 public/           화면 (빌드 없는 바닐라 JS)
 test/             node:test 테스트
@@ -117,4 +120,4 @@ WordPress 5.6 이상에서 관리자 › 사용자 › 프로필 › **애플리
 
 - **메일 발송**: 메일함에 기록만 남깁니다. SMTP나 메일 API는 `Engine.deliver()`의 email 분기에 붙이면 됩니다.
 - **이미지·영상 생성 모델**: 이미지 형식은 텍스트 카드를 렌더링하고, 생성 프롬프트만 만듭니다. 영상은 스토리보드와 대본만 만듭니다.
-- **결제·로그인**: 크레딧 충전은 데모 버튼입니다. 사용자 계정과 로그인은 없고 워크스페이스는 하나입니다.
+- **결제·여러 사용자**: 크레딧 충전은 데모 버튼입니다. 로그인은 관리자 비밀번호 하나뿐이고 워크스페이스도 하나입니다.

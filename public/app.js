@@ -42,14 +42,60 @@ let openRuns = new Set();
 
 // ---------- API ----------
 async function api(path, opts = {}) {
+  const method = opts.method || "GET";
   const res = await fetch(path, {
-    method: opts.method || "GET",
-    headers: opts.body ? { "content-type": "application/json" } : {},
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    method,
+    headers: method === "GET" ? {} : { "content-type": "application/json" },
+    body: method === "GET" ? undefined : JSON.stringify(opts.body || {}),
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.needLogin) {
+    showLogin(data.error);
+    throw new Error(data.error);
+  }
   if (!res.ok) throw new Error(data.error || `요청 실패 (${res.status})`);
   return data;
+}
+
+// ---------- 로그인 ----------
+let loginShown = false;
+function showLogin(message = "") {
+  if (loginShown) return;
+  loginShown = true;
+  if ($("#editor").open) $("#editor").close();
+  document.body.classList.add("logged-out");
+  const box = document.createElement("div");
+  box.className = "login";
+  box.innerHTML = `<form class="card login-card" id="login-form">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">🐾</span> CAT</div>
+    <h1>관리자 로그인</h1>
+    <p class="hint">${esc(message && message !== "로그인이 필요해요." ? message : "콘텐츠 자동화를 관리하려면 비밀번호를 입력하세요.")}</p>
+    <div class="field"><label for="login-pw">비밀번호</label><input type="password" id="login-pw" autocomplete="current-password" required /></div>
+    <button class="btn primary lg">로그인</button>
+    <p class="notice bad" id="login-err" hidden></p>
+  </form>`;
+  document.body.appendChild(box);
+  $("#login-pw").focus();
+  $("#login-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const res = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: $("#login-pw").value }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      $("#login-err").hidden = false;
+      $("#login-err").textContent = data.error || "로그인하지 못했어요.";
+      return;
+    }
+    box.remove();
+    loginShown = false;
+    document.body.classList.remove("logged-out");
+    route();
+  };
+}
+
+async function logout() {
+  await fetch("/api/logout", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  location.hash = "#/";
+  showLogin();
 }
 
 function toast(msg, bad = false) {
@@ -806,11 +852,17 @@ async function renderSettings() {
         <h2>생성 엔진</h2>
         <p>${s.engine.mode === "claude" ? `Claude (<code>${esc(s.engine.model)}</code>)로 실제 리서치와 콘텐츠를 만들고 있어요.` : "데모 모드예요. 서버에 <code>ANTHROPIC_API_KEY</code>를 설정하면 Claude가 웹 검색과 실제 콘텐츠 작성을 맡아요."}</p>
       </section>
+      <section class="card">
+        <h2>계정</h2>
+        <p class="hint">관리자 비밀번호는 서버의 <code>CAT_ADMIN_PASSWORD</code>로 바꿀 수 있어요. 바꾸면 모든 기기에서 로그아웃돼요.</p>
+        <button class="btn" id="logout-2" style="align-self:flex-start">로그아웃</button>
+      </section>
     </div>`;
   document.querySelectorAll("a[data-disabled]").forEach((a) => a.addEventListener("click", (e) => {
     e.preventDefault();
     toast("서버에 앱 ID·시크릿·PUBLIC_BASE_URL을 설정해야 연결할 수 있어요.", true);
   }));
+  $("#logout-2").onclick = logout;
   $("#wp-form").onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -849,7 +901,7 @@ async function renderSettings() {
 
 // ---------- 라우터 ----------
 async function route() {
-  if (editor) return; // 편집 중에는 배경을 다시 그리지 않음
+  if (editor || loginShown) return; // 편집 중이거나 로그인 화면이면 배경을 다시 그리지 않음
   const [path, query = ""] = (location.hash.slice(1) || "/").split("?");
   const params = new URLSearchParams(query);
   const name = { "/": "automations", "/queue": "queue", "/results": "results", "/outbox": "outbox", "/settings": "settings" }[path] || "automations";
@@ -863,11 +915,13 @@ async function route() {
     else if (name === "outbox") await renderOutbox();
     else await renderSettings();
   } catch (e) {
+    if (loginShown) return;
     $("#view").innerHTML = `<div class="card empty"><h2>문제가 발생했습니다</h2><p>${esc(e.message)}</p><button class="btn" onclick="location.reload()">다시 시도</button></div>`;
   }
 }
 
 window.addEventListener("hashchange", () => { if (editor) closeEditor(); route(); });
+document.getElementById("logout")?.addEventListener("click", logout);
 route();
 // 목록 화면은 주기적으로 새로 고쳐 진행 상황과 남은 시간을 보여준다
 setInterval(() => {

@@ -13,6 +13,8 @@ services:
       mountPath: /data
       sizeGB: 1
     envVars:
+      - key: CAT_ADMIN_PASSWORD
+        sync: false          # 관리자 로그인 비밀번호 (12자 이상 권장). 없으면 관리 화면이 잠긴다
       - key: CAT_SECRET_KEY
         generateValue: true  # 토큰 암호화 키를 자동 생성
       - key: ANTHROPIC_API_KEY

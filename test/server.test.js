@@ -14,7 +14,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
 after(() => server.close());
 
 const call = async (method, path, body) => {
-  const res = await fetch(base + path, { method, headers: body ? { "content-type": "application/json" } : {}, body: body && JSON.stringify(body) });
+  const res = await fetch(base + path, { method, headers: method === "GET" ? {} : { "content-type": "application/json" }, body: method === "GET" ? undefined : JSON.stringify(body || {}) });
   return { status: res.status, data: await res.json() };
 };
 
