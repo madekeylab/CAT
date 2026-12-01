@@ -29,7 +29,8 @@ export const OAUTH = {
 };
 
 export function publicBaseUrl() {
-  const raw = process.env.PUBLIC_BASE_URL;
+  // Render 는 서비스 공개 주소를 RENDER_EXTERNAL_URL 로 넣어 준다
+  const raw = process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL;
   if (!raw) return null;
   return raw.replace(/\/+$/, "");
 }

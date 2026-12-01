@@ -1,0 +1,27 @@
+# Render Blueprint — GitHub 저장소를 연결하면 이 파일대로 서비스가 만들어진다.
+services:
+  - type: web
+    name: cat
+    runtime: docker
+    region: singapore
+    plan: starter            # 디스크와 상시 실행(스케줄러)에 유료 인스턴스가 필요
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: true
+    disk:
+      name: cat-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: CAT_SECRET_KEY
+        generateValue: true  # 토큰 암호화 키를 자동 생성
+      - key: ANTHROPIC_API_KEY
+        sync: false          # 대시보드에서 직접 입력
+      - key: INSTAGRAM_APP_ID
+        sync: false
+      - key: INSTAGRAM_APP_SECRET
+        sync: false
+      - key: THREADS_APP_ID
+        sync: false
+      - key: THREADS_APP_SECRET
+        sync: false

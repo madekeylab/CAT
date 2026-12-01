@@ -211,6 +211,7 @@ export function createApp({ store, engine, media, fetchImpl = fetch }) {
         return fs.createReadStream(file).pipe(res);
       }
       if (url.pathname.startsWith("/oauth/") && req.method === "GET") return await oauth(req, res, url);
+      if (url.pathname === "/healthz") return send(res, 200, { ok: true });
       if (url.pathname.startsWith("/api/")) {
         for (const r of routes) {
           const m = r.method === req.method && r.re.exec(url.pathname);

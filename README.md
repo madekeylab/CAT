@@ -32,6 +32,25 @@ npm test
 | `PORT` | 서버 포트 (기본 3000) |
 | `DATA_DIR` | 데이터 저장 폴더 (기본 `./data`, JSON 파일 하나) |
 
+## 배포 (Render + GitHub)
+
+저장소의 `render.yaml`(Blueprint)과 `Dockerfile`로 Render에 배포합니다. GitHub에 푸시하면 자동으로 다시 배포됩니다.
+
+1. [Render](https://render.com/)에 GitHub 계정으로 가입하고, Render GitHub 앱이 이 저장소에 접근하도록 허용합니다.
+2. Render 대시보드 › **New** › **Blueprint** › 이 저장소와 배포할 브랜치를 고릅니다.
+3. 입력란이 나오면 값을 넣습니다. 비워 두고 나중에 넣어도 됩니다.
+   - `ANTHROPIC_API_KEY`: 비우면 데모 모드로 동작합니다.
+   - `INSTAGRAM_APP_ID` / `_SECRET`, `THREADS_APP_ID` / `_SECRET`
+   - `CAT_SECRET_KEY`: 자동으로 만들어집니다.
+4. 배포가 끝나면 `https://<서비스이름>.onrender.com` 주소가 생깁니다. 이 주소는 `PUBLIC_BASE_URL`로 자동 인식됩니다.
+5. Meta 앱 대시보드에 OAuth 리디렉트 URI를 등록합니다: `https://<주소>/oauth/instagram/callback`, `https://<주소>/oauth/threads/callback`
+
+참고
+
+- 예약 실행이 멈추지 않고, 디스크(`/data`: DB와 카드 이미지)가 유지되도록 **유료 Starter 인스턴스**로 설정돼 있습니다. 무료 인스턴스는 쉬는 동안 스케줄러가 멈추고 디스크를 붙일 수 없습니다.
+- 사용자 로그인이 아직 없습니다. 주소를 아는 사람은 누구나 관리 화면을 열 수 있으니 주소를 공유하지 마세요.
+- 상태 확인 경로는 `/healthz`입니다.
+
 ## 구조
 
 ```
